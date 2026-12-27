@@ -1434,9 +1434,12 @@
             kandidatPelatihLogin = null;
             const modalTim = document.getElementById("modal-pilih-tim-login");
             if (modalTim) { modalTim.classList.add("hidden"); modalTim.classList.remove("flex"); }
-            sessionStorage.setItem(SESSION_KEY, JSON.stringify(pelatihAktif));
-            tampilkanVideoIntroLogin(() => bukaHalamanPelatih());
+            // Jangan simpan foto Base64 yang besar ke sessionStorage agar ringan
+            const sesiRingan = { ...pelatihAktif, foto: (pelatihAktif.foto && !pelatihAktif.foto.startsWith("data:")) ? pelatihAktif.foto : "" };
+            sessionStorage.setItem(SESSION_KEY, JSON.stringify(sesiRingan));
+            bukaHalamanPelatih();
         }
+        
         function batalPilihTimLogin() {
             kandidatPelatihLogin = null;
             const modalTim = document.getElementById("modal-pilih-tim-login");
@@ -1447,13 +1450,32 @@
             const u = document.getElementById("login-user").value.trim(), p = document.getElementById("login-pass").value, eb = document.getElementById("login-error"), et = document.getElementById("login-error-text"), btn = document.getElementById("btn-login");
             eb.classList.add("hidden"); btn.disabled = true; btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i><span>MEMERIKSA AKUN...</span>`;
             try {
-                const [sa, sr] = await Promise.all([database.ref("administrasi_digital/anggota").once("value"), database.ref("administrasi_digital/rayon").once("value")]);
-                const la = Object.entries(sa.val() || {}).map(([k, i]) => ({ ...i, id: i.id || k })), lr = Object.entries(sr.val() || {}).map(([k, i]) => ({ ...i, id: i.id || k }));
-                const f = la.find(i => String(i.username || i.user || "").trim().toLowerCase() === u.toLowerCase() && String(i.password || i.sandi || "") === p);
+                // 1. Cari cepat 1 akun berdasarkan "username" (tanpa unduh semua anggota)
+                let f = null, laCache = null;
+                const snapCepat = await database.ref("administrasi_digital/anggota").orderByChild("username").equalTo(u).once("value");
+                if (snapCepat.exists()) {
+                    const listCepat = Object.entries(snapCepat.val() || {}).map(([k, i]) => ({ ...i, id: i.id || k }));
+                    f = listCepat.find(i => String(i.password || i.sandi || "") === p) || null;
+                }
+
+                // 2. Cadangan jika huruf besar/kecil berbeda atau memakai field "user"
+                if (!f) {
+                    const sa = await database.ref("administrasi_digital/anggota").once("value");
+                    laCache = Object.entries(sa.val() || {}).map(([k, i]) => ({ ...i, id: i.id || k }));
+                    f = laCache.find(i => String(i.username || i.user || "").trim().toLowerCase() === u.toLowerCase() && String(i.password || i.sandi || "") === p) || null;
+                }
+
                 if (!f) { et.innerText = "Username atau kata sandi pelatih tidak ditemukan."; eb.classList.remove("hidden"); return; }
                 const stAkun = getStatusAkun(f);
                 if (stAkun === "Menunggu") { et.innerText = "Akun Anda masih menunggu persetujuan Admin."; eb.classList.remove("hidden"); return; }
                 if (stAkun === "Ditolak") { et.innerText = "Akun Anda ditolak oleh Admin."; eb.classList.remove("hidden"); return; }
+
+                // 3. Ambil data rayon hanya setelah password terbukti benar
+                const sr = await database.ref("administrasi_digital/rayon").once("value");
+                const lr = Object.entries(sr.val() || {}).map(([k, i]) => ({ ...i, id: i.id || k }));
+                if (laCache) rawAnggotaList = laCache;
+                rawRayonList = lr;
+
                 if (!isAkunPelatih(f, lr)) { et.innerText = "Akses ditolak. Akun ini tidak berstatus Pelatih."; eb.classList.remove("hidden"); return; }
 
                 const timList = hitungDaftarTimUntukPelatihObj(f, lr);
@@ -1708,7 +1730,7 @@
         // ==================== SINKRONISASI DATA ====================
         function scheduleSinkronData() {
             clearTimeout(sinkronDebounceTimer);
-            sinkronDebounceTimer = setTimeout(() => { sinkronDataRayonPelatih(); }, 110);
+            sinkronDebounceTimer = setTimeout(() => { sinkronDataRayonPelatih(); }, 300);
         }
 
         function renderTabAktifSekarang() {
@@ -1727,7 +1749,8 @@
             const ak = rawAnggotaList.find(a => String(a.id) === String(pelatihAktif.id));
             if (ak) {
                 Object.assign(pelatihAktif, { nama_lengkap: ak.nama_lengkap || pelatihAktif.nama_lengkap, ranting_rayon: pelatihAktif.tim_terpilih || getTimAnggota(ak) || pelatihAktif.ranting_rayon || "", foto: ak.foto || pelatihAktif.foto, nia: ak.nia || pelatihAktif.nia });
-                sessionStorage.setItem(SESSION_KEY, JSON.stringify(pelatihAktif));
+                const sesiRingan = { ...pelatihAktif, foto: (pelatihAktif.foto && !pelatihAktif.foto.startsWith("data:")) ? pelatihAktif.foto : "" };
+                sessionStorage.setItem(SESSION_KEY, JSON.stringify(sesiRingan));
             }
             perbaruiTampilanProfilPelatih();
 
@@ -1878,9 +1901,7 @@
             bind("pengajuan_pembayaran", v => rawPengajuanPembayaranList = v);
             database.ref("administrasi_digital/pengaturan_pembayaran_rayon").on("value", s => { rawPembayaranCfgMap = s.val() || {}; scheduleSinkronData(); }, () => { rawPembayaranCfgMap = {}; });
             bind("jurnal_latihan", v => rawJurnalLatihanList = v);
-            bind("keuangan", v => rawKeuanganList = v);
-            bind("administrasi", v => rawAdministrasiList = v);
-            bind("agenda", v => rawAgendaList = v);
+            // Dihapus: keuangan, administrasi, dan agenda tidak dipakai di halaman ini
             database.ref("administrasi_digital/raport_pengaturan_rayon").on("value", s => { rawRaportPengaturanMap = s.val() || {}; scheduleSinkronData(); }, () => { rawRaportPengaturanMap = {}; });
             database.ref("administrasi_digital/raport_submenu").on("value", s => { raportSubmenus = parseSubmenuList(s.val()); scheduleSinkronData(); });
             database.ref("administrasi_digital/raport_submenu_per_tanggal").on("value", s => { const m = {}; Object.entries(s.val() || {}).forEach(([t, rl]) => { const p = parseSubmenuList(rl); if (p.length) m[t] = p; }); raportSubmenusPerTanggal = m; scheduleSinkronData(); });
@@ -1949,11 +1970,7 @@
             const tglFormatted = targetInfo.targetDate.toLocaleDateString("id-ID", { weekday: "long", day: "2-digit", month: "long", year: "numeric" });
             box.className = "";
             box.innerHTML = `
-                <div class="relative overflow-hidden rounded-3xl border border-amber-300/60 bg-emerald-900 text-white p-5 sm:p-6 shadow-2xl">
-                    <video id="dash-bg-video" autoplay loop muted playsinline preload="metadata" class="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-80">
-                        <source src="${esc(VIDEO_INTRO_URL)}" type="video/mp4">
-                    </video>
-                    <div class="pointer-events-none absolute inset-0 bg-gradient-to-br from-emerald-950/45 via-emerald-900/35 to-slate-900/50"></div>
+                <div class="relative overflow-hidden rounded-3xl border border-amber-300/60 bg-gradient-to-br from-emerald-900 via-emerald-800 to-slate-900 text-white p-5 sm:p-6 shadow-2xl">
                     <div class="absolute top-0 left-0 right-0 h-[2px] luxury-shimmer-line"></div>
                     <div class="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
                         <div class="min-w-0 space-y-1.5 drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]">
